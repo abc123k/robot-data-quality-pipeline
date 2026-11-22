@@ -170,3 +170,45 @@ python src/plot_quality_dashboard.py
 
 本项目当前使用模拟六自由度机械臂数据进行工程流程验证，尚未使用真实机器人硬件采集数据，也不代表生产环境中的完整安全验证系统。
 
+
+## Batch quality pipeline (Pipeline 2.0)
+
+Run in the ROS 2 Python environment, from the project root:
+
+```bash
+source ~/mcap_ros_env/bin/activate
+source /opt/ros/jazzy/setup.bash
+python src/batch_pipeline.py --input-dir data --output-dir reports/batch
+python -m pytest -q
+```
+
+Paths are relative to the current working directory. The scanner recursively
+processes `*.mcap` files in sorted order. Files with identical names in different
+input directories receive separate reports under `files/`, preserving their
+relative directory structure. Re-running with the same output directory replaces
+current reports; older reports for removed inputs may remain, so the current
+`batch_summary.json` is the authoritative file list. Use a new output directory
+for each run when retaining history.
+
+Outputs:
+
+- `batch_summary.csv`: one row per input file.
+- `batch_summary.json`: status counts and the same per-file results.
+- `failed_files.csv`: processing failures, including exception details.
+- `files/<relative-input>.anomalies.csv`: anomaly details for successfully processed files.
+
+Status meanings:
+
+| Status | Meaning |
+|---|---|
+| PASS | Valid decoded JointState records exist and no anomalies were detected |
+| ANOMALY_DETECTED | Quality anomalies were detected, including decoding or field errors |
+| NOT_APPLICABLE | No usable JointState records and no detected anomalies; this does not certify other topics |
+| ERROR | Reading the file or writing its report failed |
+
+One file failure does not stop the remaining files. Exit code `0` means all files
+were processed (quality anomalies may still exist); `2` means at least one
+processing failure, invalid input, no matching MCAP files, or summary output failure.
+The pipeline reuses the existing experimental thresholds without changes.
+It does not deduplicate files or certify MCAP container integrity beyond the
+existing reader behavior.
