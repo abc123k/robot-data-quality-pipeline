@@ -3,6 +3,9 @@ from pathlib import Path
 import sys
 
 import pytest
+from mcap.writer import Writer
+from rclpy.serialization import serialize_message
+from sensor_msgs.msg import JointState
 
 # 将项目根目录加入模块搜索路径
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -11,35 +14,50 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from src.detect_anomalies import detect_mcap
 from src.detect_anomalies import add_anomaly, write_report, analyze_records
 
-DATA_DIR = PROJECT_ROOT / "data"
+@pytest.fixture
+def write_joint_mcap(tmp_path):
+    def write(offsets_ms, configure=None):
+        path = tmp_path / "joint_states.mcap"
+        with path.open("wb") as stream:
+            writer = Writer(stream)
+            writer.start(profile="ros2")
+            schema = writer.register_schema("sensor_msgs/msg/JointState", "ros2msg", b"")
+            channel = writer.register_channel("/joint_states", "cdr", schema)
+            for index, offset in enumerate(offsets_ms):
+                stamp = 1_000_000_000 + offset * 1_000_000
+                msg = JointState()
+                msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(stamp, 1_000_000_000)
+                msg.name = [f"joint_{joint}" for joint in range(1, 7)]
+                msg.position = [0.0] * 6
+                msg.velocity = [0.0] * 6
+                msg.effort = [0.0] * 6
+                if configure is not None:
+                    configure(msg, index)
+                writer.add_message(channel, stamp, serialize_message(msg), stamp, sequence=index)
+            writer.finish()
+        return path
+    return write
 
 
-def test_detect_normal_mcap():
+def test_detect_normal_mcap(write_joint_mcap):
     """正常数据应当没有异常。"""
-    input_file = (
-        DATA_DIR
-        / "normal"
-        / "rosbag2_2026_11_17-13_00_50_0.mcap"
-    )
+    result = detect_mcap(write_joint_mcap([0, 100, 200]))
 
-    result = detect_mcap(input_file)
-
-    assert len(result["records"]) == 1367
+    assert len(result["records"]) == 3
     assert result["anomalies"] == []
 
 
-def test_detect_position_and_timing_anomalies():
+def test_detect_position_and_timing_anomalies(write_joint_mcap):
     """检测位置超限和消息间隔异常。"""
-    input_file = (
-        DATA_DIR
-        / "fault_injection"
-        / "rosbag2_2026_11_17-16_29_55_0.mcap"
-    )
+    def inject_position_fault(msg, index):
+        if index == 1:
+            msg.position[2] = 0.8
 
+    input_file = write_joint_mcap([0, 100, 300], inject_position_fault)
     result = detect_mcap(input_file)
     anomalies = result["anomalies"]
 
-    assert len(result["records"]) == 319
+    assert len(result["records"]) == 3
 
     assert any(
         item["reason"] == "超过实验阈值"
@@ -54,18 +72,18 @@ def test_detect_position_and_timing_anomalies():
     )
 
 
-def test_detect_integrity_and_nan_anomalies():
+def test_detect_integrity_and_nan_anomalies(write_joint_mcap):
     """检测关节名称不匹配和 NaN。"""
-    input_file = (
-        DATA_DIR
-        / "fault_injection"
-        / "rosbag2_2026_11_17-16_43_38_0.mcap"
-    )
+    def inject_integrity_fault(msg, index):
+        if index == 1:
+            msg.name[-1] = "joint_extra"
+            msg.position[0] = float("nan")
 
+    input_file = write_joint_mcap([0, 100, 200], inject_integrity_fault)
     result = detect_mcap(input_file)
     anomalies = result["anomalies"]
 
-    assert len(result["records"]) == 338
+    assert len(result["records"]) == 3
 
     assert any(
         item["reason"] == "关节名称集合与预期不一致"
@@ -80,9 +98,9 @@ def test_detect_integrity_and_nan_anomalies():
     )
 
 
-def test_missing_input_file():
+def test_missing_input_file(tmp_path):
     """不存在的文件应当抛出 FileNotFoundError。"""
-    missing_file = DATA_DIR / "not_exist.mcap"
+    missing_file = tmp_path / "not_exist.mcap"
 
     with pytest.raises(FileNotFoundError):
         detect_mcap(missing_file)

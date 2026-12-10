@@ -1,0 +1,55 @@
+name: Robot data pipeline CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install system packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3-venv ros-jazzy-sensor-msgs
+
+      - name: Set up Python environment
+        run: |
+          python3 -m venv --system-site-packages .venv
+          .venv/bin/python -m pip install 'mcap==1.6.0' pytest
+
+      - name: Run tests
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          .venv/bin/python -m pytest tests -q
+
+      - name: Run and verify the dataset demo
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          .venv/bin/python -m src.run_dataset_demo demo_output
+          .venv/bin/python - <<'PY'
+          import json
+          from pathlib import Path
+
+          audit = json.loads(Path('demo_output/dataset_audit.json').read_text(encoding='utf-8'))
+          expected = {'train': (3, 162), 'validation': (1, 54), 'holdout': (1, 54)}
+          for split, counts in expected.items():
+              result = audit[split]
+              if (result['recordings'], result['examples']) != counts or not result['rebuild_verified']:
+                  raise SystemExit(f'{split}: unexpected demo audit result: {result}')
+          print('All 270 demo examples passed the MCAP rebuild audit.')
+          PY

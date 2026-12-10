@@ -212,3 +212,30 @@ processing failure, invalid input, no matching MCAP files, or summary output fai
 The pipeline reuses the existing experimental thresholds without changes.
 It does not deduplicate files or certify MCAP container integrity beyond the
 existing reader behavior.
+
+## 多模态演示
+
+演示会直接生成关节状态和 IMU 的模拟 MCAP，复用批量质检、按录制划分、时间对齐、样本构造和重建审计。准备安装了 ROS 2 Jazzy（含 `rclpy` 和 `sensor_msgs`）的 Ubuntu 24.04 或 WSL。在刚克隆的仓库根目录运行：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+python -m pip install mcap==1.6.0
+python -m src.run_dataset_demo demo_output
+```
+
+虚拟环境继承系统 Python 包，以便加载 ROS 2 通过系统包管理器安装的依赖。
+
+运行后，`demo_output/quality/batch_summary.json` 应有 4 份通过质检的录制和 1 份位置越界录制。通过质检的 4 份切为训练 3 份、验证 1 份，另外独立生成 1 份测试录制。每份合格录制生成 54 条样本，三个集合分别有 162、54、54 条。结果可在 `demo_output/dataset_audit.json` 查看，每组的 `rebuild_verified` 应为 `true`。
+
+每条样本保留前 5 帧关节和 IMU 读数，标签为下一帧关节位置。录制开头的第一帧早于 IMU 的数据覆盖区间，因此 60 帧先对齐为 59 帧，再构造 54 条带标签样本。重新运行时可指定一个新的输出目录，例如 `demo_output_2`。
+
+集成测试会在临时目录生成自己的 MCAP。若要在同一环境运行完整测试，执行：
+
+```bash
+python -m pip install pytest
+python -m pytest tests -q
+```
+
+GitHub Actions 会在推送和 Pull Request 时运行完整测试及演示，并核对三组样本的数量和重建审计结果。工作流见 [pipeline-ci.yml](.github/workflows/pipeline-ci.yml)。

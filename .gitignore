@@ -28,3 +28,6 @@ build/
 # Original ROS 2 bag recording directories
 /rosbag2_*/
 
+
+# Generated demo outputs
+/demo_output*/
